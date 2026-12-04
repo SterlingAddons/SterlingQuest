@@ -386,11 +386,11 @@ function S.RecordInit()
     if sf.RegisterUnitEvent then sf:RegisterUnitEvent("UNIT_SPELLCAST_SUCCEEDED", "player") else sf:RegisterEvent("UNIT_SPELLCAST_SUCCEEDED") end
 
     sf:SetScript("OnEvent", function(_, _, unit, _, spellID)
-        if unit ~= "player" or not rec then return end
+        if not rec or S.IsSecret(unit, spellID) or unit ~= "player" then return end
 
         local name = (C_Spell and C_Spell.GetSpellName and C_Spell.GetSpellName(spellID)) or (GetSpellInfo and GetSpellInfo(spellID))
 
-        if not name then return end
+        if not name or S.IsSecret(name) then return end
         if spellID == 8690 or spellID == 556 or name:find("Hearthstone") or name:find("Astral Recall") or name:find("^Teleport") or name:find("^Portal") then
             rec._tele = { name = name:find("Hearthstone") and "Hearthstone" or name, t = time() }
         end

@@ -9,6 +9,18 @@ local function msg(text) DEFAULT_CHAT_FRAME:AddMessage("|cff8ab8ffSterling Quest
 
 S.msg = msg
 
+-- Is this a "secret" value? In battlegrounds, arenas and some fights the game hides chat text, names and
+-- spell ids from add-ons; reading or matching one throws an error, so anything that might be secret is skipped.
+function S.IsSecret(...)
+    if not issecretvalue then return false end
+
+    for i = 1, select("#", ...) do
+        if issecretvalue((select(i, ...))) then return true end
+    end
+
+    return false
+end
+
 -- Chat detail per area (Options > Chat detail): 0 quiet (failures only), 1 simple, 2 advanced, 3 full.
 -- Areas: sync, tooltip. Old debug_<area> toggles count as full.
 S.CHAT_LEVELS = { [0] = "Quiet", [1] = "Simple", [2] = "Advanced", [3] = "Full" }
@@ -1595,7 +1607,7 @@ end
 
 -- Watches system messages for "player not online" so a waiting sync stops early
 function S.SyncSystemMessage(text)
-    if type(text) ~= "string" then return end
+    if type(text) ~= "string" or S.IsSecret(text) then return end
 
     text = text:gsub("|H.-|h(.-)|h", "%1"):gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", "")
 
@@ -4254,8 +4266,8 @@ frame:SetScript("OnEvent", function(_, ev, a1, a2, a3, a4)
         return
     end
 
-    if ev == "CHAT_MSG_ADDON" then onAddonMessage(a1, a2, a3, a4) return end
-    if ev == "CHAT_MSG_SYSTEM" then if S.SyncSystemMessage then S.SyncSystemMessage(a1) end return end
+    if ev == "CHAT_MSG_ADDON" then if not S.IsSecret(a1, a2, a3, a4) then onAddonMessage(a1, a2, a3, a4) end return end
+    if ev == "CHAT_MSG_SYSTEM" then if S.SyncSystemMessage and not S.IsSecret(a1) then pcall(S.SyncSystemMessage, a1) end return end
     if ev == "PLAYER_LOGOUT" then if S.testMode then S.TestModeOff(true) end; S.Safe("saving your progress for the Companion app", S.AppOutbox); S.RecordFlush(); if S.PackFlush then S.Safe("packing", S.PackFlush) end return end
     if S.RecordEvent then S.Safe("recording", S.RecordEvent, ev, a1, a2) end
     if (ev == "PLAYER_CONTROL_LOST" or ev == "PLAYER_CONTROL_GAINED") and SterlingQuestDB.path then
