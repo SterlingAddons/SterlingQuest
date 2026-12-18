@@ -1851,8 +1851,44 @@ local function BuildOptions(outer)
 
     if SterlingQuestScaleSliderLow then SterlingQuestScaleSliderLow:SetText("60%"); SterlingQuestScaleSliderHigh:SetText("160%"); SterlingQuestScaleSliderText:SetText("") end
 
-    lbl:SetText(("Window size  %d%%"):format(S.Opt("scale", 1) * 100))
-    sl:SetScript("OnValueChanged", function(_, v) v = math.floor(v * 20 + .5) / 20; SterlingQuestDB.opts.scale = v; lbl:SetText(("Window size  %d%%"):format(v * 100)); S.UI_ApplyOptions() end)
+    local normal = Button(page, "100%", 48); normal:SetPoint("LEFT", sl, "RIGHT", 12, 0)
+
+    normal:SetScript("OnClick", function() S.UI_SetScale(1) end)
+    normal:HookScript("OnEnter", function(self) GameTooltip:SetOwner(self, "ANCHOR_TOP"); GameTooltip:SetText("Normal size"); GameTooltip:AddLine("Puts every Sterling window back to 100%. /st scale 1 does the same.", 1, 1, 1, true); GameTooltip:Show() end)
+    normal:HookScript("OnLeave", function() GameTooltip:Hide() end)
+
+    -- Applies the size once the mouse button is up. Applying it while dragging rescaled the Options window,
+    -- which moved the slider under the cursor and changed the value again, so the size ran away.
+    local function settle(self)
+        if IsMouseButtonDown and IsMouseButtonDown("LeftButton") then return end
+
+        self:SetScript("OnUpdate", nil)
+
+        if self.want and self.want ~= S.Opt("scale", 1) then S.UI_SetScale(self.want) end
+    end
+
+    sl:SetScript("OnValueChanged", function(self, v)
+        if self.syncing then return end
+
+        v = math.floor(v * 20 + .5) / 20; self.want = v
+
+        lbl:SetText(("Window size  %d%%"):format(v * 100))
+        self:SetScript("OnUpdate", v ~= S.Opt("scale", 1) and settle or nil)
+    end)
+
+    sl:SetScript("OnHide", function(self) self:SetScript("OnUpdate", nil); if self.want and self.want ~= S.Opt("scale", 1) then S.UI_SetScale(self.want) end end)
+
+    -- Shows the size in use, however it was set (here, /st scale, Reset all settings)
+    sl.Sync = function()
+        local v = S.Opt("scale", 1)
+
+        sl.want = nil; sl:SetScript("OnUpdate", nil)
+        sl.syncing = true; sl:SetValue(v); sl.syncing = nil
+
+        lbl:SetText(("Window size  %d%%"):format(v * 100)); normal:SetEnabled(v ~= 1)
+    end
+
+    sl.Sync()
 
     y = y - 50
 
@@ -2469,6 +2505,39 @@ function S.UI_ApplyOptions()
     local sc, al = S.Opt("scale", 1), S.Opt("alpha", 1)
 
     for _, window in ipairs(S.windows or {}) do window:SetAlpha(al); window:SetScale(sc) end
+
+    if SterlingQuestScaleSlider and SterlingQuestScaleSlider.Sync then SterlingQuestScaleSlider.Sync() end
+end
+
+-- Sets Window size. A window's position is counted in its own (scaled) units, so each open window is
+-- pinned by its top-left corner and saved spots are converted: nothing jumps when the size changes.
+function S.UI_SetScale(v)
+    local old = S.Opt("scale", 1)
+
+    if not (type(v) == "number" and v > 0 and old > 0) then return end
+
+    local k = old / v
+    local corners = {}
+
+    for _, window in ipairs(S.windows or {}) do
+        local _, rel = window:GetPoint()
+
+        if window:IsShown() and window:GetLeft() and window:GetTop() and (rel == nil or rel == UIParent) then corners[window] = { window:GetLeft() * k, window:GetTop() * k } end
+    end
+
+    for _, spot in pairs(SterlingQuestDB.pos or {}) do if type(spot[3]) == "number" and type(spot[4]) == "number" then spot[3], spot[4] = spot[3] * k, spot[4] * k end end
+
+    SterlingQuestDB.opts.scale = v
+
+    S.UI_ApplyOptions()
+
+    for window, corner in pairs(corners) do
+        local name = window:GetName()
+
+        window:ClearAllPoints(); window:SetPoint("TOPLEFT", UIParent, "BOTTOMLEFT", corner[1], corner[2])
+
+        if name and SterlingQuestDB.pos and SterlingQuestDB.pos[name] then SterlingQuestDB.pos[name] = { "TOPLEFT", "BOTTOMLEFT", corner[1], corner[2] } end
+    end
 end
 
 ---------------------------------------------------------------------------
