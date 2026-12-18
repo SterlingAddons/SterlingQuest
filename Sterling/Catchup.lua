@@ -228,6 +228,52 @@ local function myStamp()
     return n
 end
 
+-- How many levels under you a quest can be before the game shows it grey, or nil when the client doesn't say
+local function greyRange()
+    for _, fnName in ipairs({ "UnitQuestTrivialLevelRange", "GetQuestGreenRange" }) do
+        local fn = _G[fnName]
+
+        if type(fn) == "function" then
+            local ok, range = pcall(fn, "player")
+
+            if ok and type(range) == "number" and range > 0 then return range end
+        end
+    end
+end
+
+-- Is this quest grey for you? No when Questie doesn't know its level (or it scales with yours).
+local function isGrey(qid, myLevel, range)
+    local level = Q(qid, "questLevel")
+
+    return type(level) == "number" and level > 0 and myLevel - level > range
+end
+
+-- Marks the listed quests this one needs first, all the way up its chain. Every quest of preQuestGroup is needed;
+-- any one of preQuestSingle will do, so none of those once you've done one.
+local function markNeeded(qid, listed, needed, depth)
+    if depth > 30 then return end
+
+    local grp, pre = Q(qid, "preQuestGroup"), Q(qid, "preQuestSingle")
+    local wants = {}
+
+    if type(grp) == "table" then for _, preQid in ipairs(grp) do wants[#wants + 1] = preQid end end
+    if type(pre) == "table" then
+        local doneOne = false
+
+        for _, preQid in ipairs(pre) do if preQid > 0 and S.IsFlaggedDone(preQid) then doneOne = true end end
+
+        if not doneOne then for _, preQid in ipairs(pre) do wants[#wants + 1] = preQid end end
+    end
+
+    for _, preQid in ipairs(wants) do
+        if preQid > 0 and listed[preQid] and not needed[preQid] then
+            needed[preQid] = true
+
+            markNeeded(preQid, listed, needed, depth + 1)
+        end
+    end
+end
+
 -- Zones: { { key=areaId, name=, map=uiMapId, quests={qid,...}, count= }, ... } sorted by name
 function S.CatchupZones(partner)
     local snap = partner and S.snaps[partner]
@@ -237,23 +283,27 @@ function S.CatchupZones(partner)
 
     S.Refresh()
 
-    local stamp = (snap.seq or 0) .. ":" .. myStamp() .. ":" .. (UnitLevel("player") or 0) .. ":" .. tostring(S.Opt("catchupLog", false))
+    local hideGrey, hideUnavailable = S.Opt("catchupHideGrey", false), S.Opt("catchupHideUnavailable", false)
+    local options = tostring(S.Opt("catchupLog", false)) .. ":" .. tostring(hideGrey) .. ":" .. tostring(hideUnavailable)
+    local myLevel = UnitLevel("player") or 0
+    local stamp = (snap.seq or 0) .. ":" .. myStamp() .. ":" .. myLevel .. ":" .. options
     local c = cache[partner]
 
     if c and c.stamp == stamp then return c.zones end
 
     local byZone = {}
+    local range = hideGrey and greyRange()
+    local reach = {}
+    local listed, grey, needed = {}, {}, {}
 
-    -- Adds one of the partner's quests to its zone, unless you've done it already
+    -- Lists one of the partner's quests, unless you've done it already or Options leave it out. Never one in your log.
     local function consider(qid)
         if S.IsFlaggedDone(qid) then return end
+        if hideUnavailable and S.CatchupUnavailable(qid, reach, myLevel) then return end
 
-        local zone = zoneOf(qid)
+        listed[qid] = true
 
-        if not zone then return end
-
-        byZone[zone] = byZone[zone] or {}
-        byZone[zone][#byZone[zone] + 1] = qid
+        if range and not S.log[qid] and isGrey(qid, myLevel, range) then grey[qid] = true end
     end
 
     for qid in pairs(snap.completed or {}) do consider(qid) end
@@ -261,6 +311,18 @@ function S.CatchupZones(partner)
     -- quests they only picked up (not turned in) stay out unless you ask for them in Options
     if S.Opt("catchupLog", false) then
         for qid in pairs(snap.log or {}) do if not (snap.completed and snap.completed[qid]) then consider(qid) end end
+    end
+
+    -- a grey quest stays when a listed quest that isn't grey needs it first: the start of a long chain shows where to begin
+    if next(grey) then for qid in pairs(listed) do if not grey[qid] then markNeeded(qid, listed, needed, 0) end end end
+
+    for qid in pairs(listed) do
+        local zone = (needed[qid] or not grey[qid]) and zoneOf(qid)
+
+        if zone then
+            byZone[zone] = byZone[zone] or {}
+            byZone[zone][#byZone[zone] + 1] = qid
+        end
     end
 
     local zones = {}
@@ -512,6 +574,25 @@ end
 -- Why you can never take this quest ("wrong class", "needs a profession"...), or nil. Pass the same memo for many quests.
 function S.QuestOutOfReach(qid, memo) return outOfReach(qid, 0, memo or {}) end
 
+-- The first earlier quest this one needs that you haven't done, or nil
+local function firstMissing(qid)
+    local pre = Q(qid, "preQuestSingle"); local grp = Q(qid, "preQuestGroup")
+
+    for _, set in ipairs({ type(pre) == "table" and pre or {}, type(grp) == "table" and grp or {} }) do
+        for _, preQid in ipairs(set) do if preQid > 0 and not S.IsFlaggedDone(preQid) then return preQid end end
+    end
+end
+
+-- Would Catch-up list this quest under "Not available to you"? The same steps S.CatchupPlan takes: not in your log, and
+-- either out of reach, or not above your level, not doable and not waiting on an earlier quest. memo as for S.QuestOutOfReach.
+function S.CatchupUnavailable(qid, memo, myLevel)
+    if S.log[qid] then return false end
+    if outOfReach(qid, 0, memo or {}) then return true end
+    if (Q(qid, "requiredLevel") or 0) > (myLevel or UnitLevel("player") or 0) then return false end
+
+    return not doable(qid) and firstMissing(qid) == nil
+end
+
 -- The catch-up plan for one zone: the partner's quests you haven't done, sorted into groups
 function S.CatchupPlan(partner, zoneKey)
     local zones = S.CatchupZones(partner)
@@ -540,22 +621,19 @@ function S.CatchupPlan(partner, zoneKey)
         item.giver = spot(Q(qid, "startedBy")); item.turnin = spot(Q(qid, "finishedBy"))
         item.theirs = snap.completed[qid] and "done" or (snap.log[qid] and "log") or nil
 
+        -- a quest you can never take says so even when it's above your level
+        local never = not S.log[qid] and outOfReach(qid, 0, reach)
+
         if S.log[qid] then item.state = "inlog"; item.why = S.log[qid].complete and "ready to turn in" or "in your log"
+        elseif never then item.state = "other"; item.why = never
         elseif item.level > myLevel then item.state = "level"; item.why = "needs lvl " .. item.level
         else
             local ok = doable(qid)
-            local never = not ok and outOfReach(qid, 0, reach)
 
             if ok then item.state = "ready"
-            elseif never then item.state = "other"; item.why = never
             else
                 local text, st = whyNot(qid)
-                local pre = Q(qid, "preQuestSingle"); local grp = Q(qid, "preQuestGroup")
-                local missing
-
-                for _, set in ipairs({ type(pre) == "table" and pre or {}, type(grp) == "table" and grp or {} }) do
-                    for _, preQid in ipairs(set) do if preQid > 0 and not S.IsFlaggedDone(preQid) and not missing then missing = preQid end end
-                end
+                local missing = firstMissing(qid)
 
                 if missing then
                     item.state = "locked"; item.after = name(missing); item.afterId = missing
