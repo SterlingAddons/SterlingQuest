@@ -2520,7 +2520,7 @@ local function BuildCatchup(page)
 
     page:HookScript("OnShow", function() page.follow = true; page.manual = nil end)
 
-    -- zone list: 5 rows, wheel for more
+    -- zone list: 5 rows, wheel or scroll bar for more
     local ZH, ZN = 18, 5
 
     page.zoneBox = Box(page); page.zoneBox:SetPoint("TOPLEFT", 0, y); page.zoneBox:SetPoint("RIGHT", 0, 0); page.zoneBox:SetHeight(ZN * ZH + 4)
@@ -2530,9 +2530,12 @@ local function BuildCatchup(page)
     page.zoneBox:SetScript("OnMouseWheel", function(_, d) page.zoneOffset = math.max(0, (page.zoneOffset or 0) - d); S.UI_Update() end)
 
     page.zoneRows = {}; page.zoneOffset = 0
+    page.zsb = MiniScroll(page.zoneBox, function(off) page.zoneOffset = off; S.UI_Update() end)
+
+    page.zsb:SetPoint("TOPRIGHT", -3, -3); page.zsb:SetPoint("BOTTOMRIGHT", -3, 3)
 
     for i = 1, ZN do
-        local button = CreateFrame("Button", nil, page.zoneBox); button:SetHeight(ZH); button:SetPoint("TOPLEFT", 2, -2 - (i - 1) * ZH); button:SetPoint("RIGHT", -2, 0)
+        local button = CreateFrame("Button", nil, page.zoneBox); button:SetHeight(ZH); button:SetPoint("TOPLEFT", 2, -2 - (i - 1) * ZH); button:SetPoint("RIGHT", -12, 0)
 
         button.hl = button:CreateTexture(nil, "HIGHLIGHT"); button.hl:SetAllPoints(); button.hl:SetColorTexture(S.AR, S.AG, S.AB, .15)
         button.sel = button:CreateTexture(nil, "BACKGROUND"); button.sel:SetAllPoints(); button.sel:SetColorTexture(S.AR, S.AG, S.AB, .18); button.sel:Hide()
@@ -2698,6 +2701,9 @@ local function UpdateCatchup(page)
     page.searchHint:SetShown(page.search:GetText() == "" and not page.search:HasFocus())
 
     for _, r in ipairs(page.zoneRows) do r:Hide() end
+
+    page.zsb:Hide()
+
     for _, r in ipairs(page.planRows) do r:Hide() end
 
     page.psb:Hide()
@@ -2767,6 +2773,8 @@ local function UpdateCatchup(page)
             r:Show()
         end
     end
+
+    page.zsb:Set(page.zoneOffset, #page.zoneRows, #shown)
 
     -- nothing chosen and you're not standing in a listed zone: the first one
     if (not page.zone or not selIdx) and shown[1] then
