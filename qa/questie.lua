@@ -25,7 +25,7 @@ do
         QueryItemSingle = function() return nil end,
         GetQuest = function(id) return Q[id] and { ObjectiveData = {} } or nil end,
         IsDoable = function(id) if id == 3 or id == 7 then return false end return true end,
-        IsDoableVerbose = function(id) if id == 3 then return "Unavailable: Incomplete pre-quest", true, 7 end if id == 7 then return "Unavailable: Class requirement", true, 8 end return "Available", true, 0 end,
+        IsDoableVerbose = function(id, returnText) if not returnText then return "", false, 0 end if id == 3 then return "Unavailable: Incomplete pre-quest", true, 7 end if id == 7 then return "Unavailable: Class requirement", true, 8 end return "Available", true, 0 end,
     }
 
     local ZDB = { GetUiMapIdByAreaId = function(_, a) return a == 500 and 1500 or (a == 600 and 1600) or (a == 33 and 1434) end, GetParentZoneId = function(_, a) return a end }

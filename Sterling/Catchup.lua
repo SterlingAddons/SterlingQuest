@@ -63,12 +63,14 @@ local function doable(qid)
     local ok, v = pcall(db.IsDoable, qid); if ok then return v and true or false end
 end
 
--- Questie's reason a quest isn't available to you, and its state
+-- Questie's brief reason a quest isn't available to you ("Unavailable: Profession missing"), and its state.
+-- Questie 12.21 (the Forever build) takes (questId, returnText, returnBrief, withRequirements), older ones (questId, debugPrint, returnText,
+-- returnBrief): true, true, true gets the brief text from both. With returnText false, 12.21 gives "".
 local function whyNot(qid)
     if S.testMode then return testMissing(qid) and "Unavailable: Incomplete pre-quest" or "Available" end
 
     local db = qdb(); if not (db and db.IsDoableVerbose) then return nil end
-    local ok, text, _, state = pcall(db.IsDoableVerbose, qid, false, true, true)
+    local ok, text, _, state = pcall(db.IsDoableVerbose, qid, true, true, true)
 
     if ok then return text, state end
 end
@@ -327,7 +329,7 @@ local PLAIN = { ["exclusive quest completed"] = "another quest replaced it", ["e
     ["incomplete pre-quest group"] = "needs earlier quests", ["reputation requirement"] = "needs reputation" }
 -- Questie's "Unavailable: reason" text without the prefix, for showing in the list
 function S.PlainReason(text)
-    if type(text) ~= "string" then return "not available to you" end
+    if type(text) ~= "string" or text == "" then return "not available to you" end
 
     local r = text:gsub("^[^:]*:%s*", "")
 
