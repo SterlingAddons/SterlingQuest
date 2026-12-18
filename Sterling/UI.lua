@@ -856,6 +856,9 @@ local function Check(parent, label, key, default, y, onchange)
     checkbox:SetChecked(S.Opt(key, default))
     checkbox:SetScript("OnClick", function(self) SterlingQuestDB.opts[key] = self:GetChecked() and true or false; if onchange then onchange() end end)
 
+    -- read the value again when shown: something else (like the "hide" on Catch-up's Not available heading) may have changed it
+    checkbox:HookScript("OnShow", function(self) self:SetChecked(S.Opt(key, default)) end)
+
     return checkbox
 end
 
@@ -2128,7 +2131,17 @@ local function BuildOptions(outer)
     end
 
     Row("Catch-up tab", "catchupTab", true, function() if S.UI_TabShown then S.UI_TabShown("catchup", S.Opt("catchupTab", true)) end if not S.Opt("catchupTab", true) and current == "catchup" then S.UI_Tab("sync") end end, "Quests a partner finished in a zone that you haven't, as a plan and a path. Needs Questie.")
-    Row("Catch-up: include quests they only picked up", "catchupLog", false, function() if SterlingQuestDB.catchup then local catchup = SterlingQuestDB.catchup; S.CatchupStart(catchup.who, catchup.zone, true) end S.UI_Update() end, "Off: Catch-up only lists quests your partner turned in. On: quests still sitting in their log are added too.")
+
+    -- Rebuilds the catch-up path you're following after a Catch-up option changes
+    local function catchupChanged()
+        if SterlingQuestDB.catchup then local catchup = SterlingQuestDB.catchup; S.CatchupStart(catchup.who, catchup.zone, true) end
+
+        S.UI_Update()
+    end
+
+    Row("Catch-up: include quests they only picked up", "catchupLog", false, catchupChanged, "Off: Catch-up only lists quests your partner turned in. On: quests still sitting in their log are added too.")
+    Row("Catch-up: hide low-level (grey) quests", "catchupHideGrey", false, catchupChanged, "On: quests the game shows grey are left out, unless a later part of the chain your partner did isn't grey. Quests in your log always show.")
+    Row("Catch-up: hide unavailable quests", "catchupHideUnavailable", false, catchupChanged, "On: quests you can't take (another class or race, a profession, replaced by another quest...) are left out. Off: listed under Not available to you. Never in the path.")
 
     local r3 = Button(page, "Send my log now", 110); r3:SetPoint("TOPLEFT", 4, y); r3:SetScript("OnClick", function() S.SyncWith(nil, "send") end)
 
@@ -2507,7 +2520,7 @@ local function BuildCatchup(page)
 
     page:HookScript("OnShow", function() page.follow = true; page.manual = nil end)
 
-    -- zone list: 5 rows, wheel for more
+    -- zone list: 5 rows, wheel or scroll bar for more
     local ZH, ZN = 18, 5
 
     page.zoneBox = Box(page); page.zoneBox:SetPoint("TOPLEFT", 0, y); page.zoneBox:SetPoint("RIGHT", 0, 0); page.zoneBox:SetHeight(ZN * ZH + 4)
@@ -2517,9 +2530,12 @@ local function BuildCatchup(page)
     page.zoneBox:SetScript("OnMouseWheel", function(_, d) page.zoneOffset = math.max(0, (page.zoneOffset or 0) - d); S.UI_Update() end)
 
     page.zoneRows = {}; page.zoneOffset = 0
+    page.zsb = MiniScroll(page.zoneBox, function(off) page.zoneOffset = off; S.UI_Update() end)
+
+    page.zsb:SetPoint("TOPRIGHT", -3, -3); page.zsb:SetPoint("BOTTOMRIGHT", -3, 3)
 
     for i = 1, ZN do
-        local button = CreateFrame("Button", nil, page.zoneBox); button:SetHeight(ZH); button:SetPoint("TOPLEFT", 2, -2 - (i - 1) * ZH); button:SetPoint("RIGHT", -2, 0)
+        local button = CreateFrame("Button", nil, page.zoneBox); button:SetHeight(ZH); button:SetPoint("TOPLEFT", 2, -2 - (i - 1) * ZH); button:SetPoint("RIGHT", -12, 0)
 
         button.hl = button:CreateTexture(nil, "HIGHLIGHT"); button.hl:SetAllPoints(); button.hl:SetColorTexture(S.AR, S.AG, S.AB, .15)
         button.sel = button:CreateTexture(nil, "BACKGROUND"); button.sel:SetAllPoints(); button.sel:SetColorTexture(S.AR, S.AG, S.AB, .18); button.sel:Hide()
@@ -2574,6 +2590,29 @@ local function BuildCatchup(page)
         row.lvl = row:CreateFontString(nil, "OVERLAY", S.FONT_SMALL); row.lvl:SetPoint("RIGHT", -4, 0); row.lvl:SetWidth(34); row.lvl:SetJustifyH("RIGHT"); row.lvl:SetWordWrap(false)
         row.meta = row:CreateFontString(nil, "OVERLAY", S.FONT_SMALL); row.meta:SetPoint("LEFT", row.text, "RIGHT", 8, 0); row.meta:SetPoint("RIGHT", row.lvl, "LEFT", -8, 0); row.meta:SetJustifyH("RIGHT"); row.meta:SetWordWrap(false); row.meta:SetTextColor(.7, .74, .84)
 
+        -- a small "(hide)" right after the "Not available to you (N)" heading: turns on Options > Sync > hide unavailable quests
+        row.hide = CreateFrame("Button", nil, row); row.hide:SetPoint("LEFT", row.text, "RIGHT", 4, 0); row.hide:SetHeight(PH)
+        row.hide.label = row.hide:CreateFontString(nil, "OVERLAY", S.FONT_SMALL); row.hide.label:SetPoint("LEFT", 0, 0); row.hide.label:SetText("(hide)"); row.hide.label:SetTextColor(.54, .58, .66)
+
+        row.hide:SetWidth((row.hide.label:GetStringWidth() or 22) + 4); row.hide:Hide()
+        row.hide:SetScript("OnClick", function()
+            SterlingQuestDB.opts.catchupHideUnavailable = true
+
+            msg("Catch-up: unavailable quests are hidden. Options > Sync turns them back on.")
+
+            if SterlingQuestDB.catchup then local catchup = SterlingQuestDB.catchup; S.CatchupStart(catchup.who, catchup.zone, true) end
+
+            S.UI_Update()
+        end)
+
+        row.hide:SetScript("OnEnter", function(self)
+            self.label:SetTextColor(.9, .92, 1)
+            GameTooltip:SetOwner(self, "ANCHOR_RIGHT"); GameTooltip:AddLine("Hide unavailable quests", 1, 1, 1)
+            GameTooltip:AddLine("Leaves them out here and in the zone counts. Options > Sync turns them back on.", .56, .6, .7, true)
+            GameTooltip:Show()
+        end)
+
+        row.hide:SetScript("OnLeave", function(self) self.label:SetTextColor(.54, .58, .66); GameTooltip:Hide() end)
         row:SetScript("OnEnter", function(self)
             if not row.it then return end
 
@@ -2662,6 +2701,9 @@ local function UpdateCatchup(page)
     page.searchHint:SetShown(page.search:GetText() == "" and not page.search:HasFocus())
 
     for _, r in ipairs(page.zoneRows) do r:Hide() end
+
+    page.zsb:Hide()
+
     for _, r in ipairs(page.planRows) do r:Hide() end
 
     page.psb:Hide()
@@ -2732,6 +2774,8 @@ local function UpdateCatchup(page)
         end
     end
 
+    page.zsb:Set(page.zoneOffset, #page.zoneRows, #shown)
+
     -- nothing chosen and you're not standing in a listed zone: the first one
     if (not page.zone or not selIdx) and shown[1] then
         local pick = shown[1].key
@@ -2779,6 +2823,8 @@ local function UpdateCatchup(page)
         r.it = row.it or row.chain
         r.chainRow = row.chain ~= nil
 
+        r.hide:SetShown(row.header ~= nil and row.header.key == "other")
+
         if row.chain then
             local names = {}
 
@@ -2799,12 +2845,17 @@ local function UpdateCatchup(page)
             r.text:SetText("   " .. row.n .. ".  " .. color .. item.name .. "|r")
             r.text:SetWidth(0); r.text:SetWidth(math.min(r.text:GetStringWidth() or 200, 215))
 
-            local meta, lvl = "", (item.level and item.level > 0) and tostring(item.level) or ""
+            -- the quest's own level in the game's difficulty colour, like the quest log (the level needed to take it is in the tooltip);
+            -- a quest that scales with you shows the level it needs, plain
+            local qcolor = S.QuestLevelColor and S.QuestLevelColor(item.qlevel)
+            local meta, lvl = "", qcolor and (qcolor .. item.qlevel .. "|r") or ((item.level and item.level > 0) and tostring(item.level) or "")
 
             if item.state == "ready" then meta = item.giver and item.giver.name or ""
             elseif item.state == "inlog" then meta = "|cff8ab8ff" .. (item.why or "in your log") .. "|r"
             elseif item.state == "locked" then meta = item.why or ("Prerequisite: " .. (item.after or "?"))
-            elseif item.state == "level" then meta = (item.giver and item.giver.name or ""); lvl = "|cffff9b92" .. item.level .. (S.ColorBlind() and "!" or "") .. "|r"
+            elseif item.state == "level" then
+                meta = (item.giver and item.giver.name or "")
+                lvl = (qcolor and (qcolor .. item.qlevel) or ("|cffff9b92" .. item.level)) .. (S.ColorBlind() and "!" or "") .. "|r"
             else meta = "|cff8a93a8" .. (item.why or "") .. "|r" end
             r.meta:SetText(meta); r.lvl:SetText(lvl)
             r.hl:SetAlpha(1)

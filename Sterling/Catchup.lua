@@ -63,12 +63,14 @@ local function doable(qid)
     local ok, v = pcall(db.IsDoable, qid); if ok then return v and true or false end
 end
 
--- Questie's reason a quest isn't available to you, and its state
+-- Questie's brief reason a quest isn't available to you ("Unavailable: Profession missing"), and its state.
+-- Questie 12.21 (the Forever build) takes (questId, returnText, returnBrief, withRequirements), older ones (questId, debugPrint, returnText,
+-- returnBrief): true, true, true gets the brief text from both. With returnText false, 12.21 gives "".
 local function whyNot(qid)
     if S.testMode then return testMissing(qid) and "Unavailable: Incomplete pre-quest" or "Available" end
 
     local db = qdb(); if not (db and db.IsDoableVerbose) then return nil end
-    local ok, text, _, state = pcall(db.IsDoableVerbose, qid, false, true, true)
+    local ok, text, _, state = pcall(db.IsDoableVerbose, qid, true, true, true)
 
     if ok then return text, state end
 end
@@ -226,6 +228,78 @@ local function myStamp()
     return n
 end
 
+-- How many levels under you a quest can be before the game shows it grey, or nil when the client doesn't say
+local function greyRange()
+    for _, fnName in ipairs({ "UnitQuestTrivialLevelRange", "GetQuestGreenRange" }) do
+        local fn = _G[fnName]
+
+        if type(fn) == "function" then
+            local ok, range = pcall(fn, "player")
+
+            if ok and type(range) == "number" and range > 0 then return range end
+        end
+    end
+end
+
+-- Is this quest grey for you? No when Questie doesn't know its level (or it scales with yours).
+local function isGrey(qid, myLevel, range)
+    local level = Q(qid, "questLevel")
+
+    return type(level) == "number" and level > 0 and myLevel - level > range
+end
+
+-- A quest level in the game's difficulty colour, as "|cffrrggbb": red, orange, yellow, green or grey, like the quest log.
+-- The game's GetQuestDifficultyColor when it has one, else the same steps with its grey range. nil for no level (scales).
+function S.QuestLevelColor(level)
+    if type(level) ~= "number" or level <= 0 then return nil end
+
+    local color
+
+    if type(GetQuestDifficultyColor) == "function" then
+        local ok, c = pcall(GetQuestDifficultyColor, level)
+
+        if ok and type(c) == "table" and type(c.r) == "number" then color = c end
+    end
+
+    if not color then
+        local diff, range = level - (UnitLevel("player") or 0), greyRange()
+
+        if diff >= 5 then color = { r = 1, g = .1, b = .1 }
+        elseif diff >= 3 then color = { r = 1, g = .5, b = .25 }
+        elseif diff >= -2 then color = { r = 1, g = .82, b = 0 }
+        elseif not range or -diff <= range then color = { r = .25, g = .75, b = .25 }
+        else color = { r = .5, g = .5, b = .5 } end
+    end
+
+    return ("|cff%02x%02x%02x"):format(math.floor(color.r * 255 + .5), math.floor(color.g * 255 + .5), math.floor(color.b * 255 + .5))
+end
+
+-- Marks the listed quests this one needs first, all the way up its chain. Every quest of preQuestGroup is needed;
+-- any one of preQuestSingle will do, so none of those once you've done one.
+local function markNeeded(qid, listed, needed, depth)
+    if depth > 30 then return end
+
+    local grp, pre = Q(qid, "preQuestGroup"), Q(qid, "preQuestSingle")
+    local wants = {}
+
+    if type(grp) == "table" then for _, preQid in ipairs(grp) do wants[#wants + 1] = preQid end end
+    if type(pre) == "table" then
+        local doneOne = false
+
+        for _, preQid in ipairs(pre) do if preQid > 0 and S.IsFlaggedDone(preQid) then doneOne = true end end
+
+        if not doneOne then for _, preQid in ipairs(pre) do wants[#wants + 1] = preQid end end
+    end
+
+    for _, preQid in ipairs(wants) do
+        if preQid > 0 and listed[preQid] and not needed[preQid] then
+            needed[preQid] = true
+
+            markNeeded(preQid, listed, needed, depth + 1)
+        end
+    end
+end
+
 -- Zones: { { key=areaId, name=, map=uiMapId, quests={qid,...}, count= }, ... } sorted by name
 function S.CatchupZones(partner)
     local snap = partner and S.snaps[partner]
@@ -235,23 +309,27 @@ function S.CatchupZones(partner)
 
     S.Refresh()
 
-    local stamp = (snap.seq or 0) .. ":" .. myStamp() .. ":" .. (UnitLevel("player") or 0) .. ":" .. tostring(S.Opt("catchupLog", false))
+    local hideGrey, hideUnavailable = S.Opt("catchupHideGrey", false), S.Opt("catchupHideUnavailable", false)
+    local options = tostring(S.Opt("catchupLog", false)) .. ":" .. tostring(hideGrey) .. ":" .. tostring(hideUnavailable)
+    local myLevel = UnitLevel("player") or 0
+    local stamp = (snap.seq or 0) .. ":" .. myStamp() .. ":" .. myLevel .. ":" .. options
     local c = cache[partner]
 
     if c and c.stamp == stamp then return c.zones end
 
     local byZone = {}
+    local range = hideGrey and greyRange()
+    local reach = {}
+    local listed, grey, needed = {}, {}, {}
 
-    -- Adds one of the partner's quests to its zone, unless you've done it already
+    -- Lists one of the partner's quests, unless you've done it already or Options leave it out. Never one in your log.
     local function consider(qid)
         if S.IsFlaggedDone(qid) then return end
+        if hideUnavailable and S.CatchupUnavailable(qid, reach, myLevel) then return end
 
-        local zone = zoneOf(qid)
+        listed[qid] = true
 
-        if not zone then return end
-
-        byZone[zone] = byZone[zone] or {}
-        byZone[zone][#byZone[zone] + 1] = qid
+        if range and not S.log[qid] and isGrey(qid, myLevel, range) then grey[qid] = true end
     end
 
     for qid in pairs(snap.completed or {}) do consider(qid) end
@@ -259,6 +337,18 @@ function S.CatchupZones(partner)
     -- quests they only picked up (not turned in) stay out unless you ask for them in Options
     if S.Opt("catchupLog", false) then
         for qid in pairs(snap.log or {}) do if not (snap.completed and snap.completed[qid]) then consider(qid) end end
+    end
+
+    -- a grey quest stays when a listed quest that isn't grey needs it first: the start of a long chain shows where to begin
+    if next(grey) then for qid in pairs(listed) do if not grey[qid] then markNeeded(qid, listed, needed, 0) end end end
+
+    for qid in pairs(listed) do
+        local zone = (needed[qid] or not grey[qid]) and zoneOf(qid)
+
+        if zone then
+            byZone[zone] = byZone[zone] or {}
+            byZone[zone][#byZone[zone] + 1] = qid
+        end
     end
 
     local zones = {}
@@ -327,11 +417,206 @@ local PLAIN = { ["exclusive quest completed"] = "another quest replaced it", ["e
     ["incomplete pre-quest group"] = "needs earlier quests", ["reputation requirement"] = "needs reputation" }
 -- Questie's "Unavailable: reason" text without the prefix, for showing in the list
 function S.PlainReason(text)
-    if type(text) ~= "string" then return "not available to you" end
+    if type(text) ~= "string" or text == "" then return "not available to you" end
 
     local r = text:gsub("^[^:]*:%s*", "")
 
     return PLAIN[r:lower()] or r
+end
+
+-- Questie's reasons that an earlier quest clears; any other reason it names stays after that quest is done
+local PREREQ_REASONS = { ["incomplete pre-quest"] = true, ["incomplete pre-quest group"] = true }
+
+-- Class ids by the game's class token. Questie's requiredClasses has bit 2^(id - 1) set for each class allowed.
+local CLASS_IDS = { WARRIOR = 1, PALADIN = 2, HUNTER = 3, ROGUE = 4, PRIEST = 5, DEATHKNIGHT = 6, SHAMAN = 7, MAGE = 8, WARLOCK = 9, MONK = 10, DRUID = 11,
+    DEMONHUNTER = 12, EVOKER = 13 }
+
+-- Can a character of this class (a token like "DRUID") take the quest? Yes when the quest has no class limit or the class is unknown.
+local function classOK(qid, classToken)
+    local flags = Q(qid, "requiredClasses")
+    local id = classToken and CLASS_IDS[classToken]
+
+    if type(flags) ~= "number" or flags <= 0 or not id then return true end
+
+    return math.floor(flags / 2 ^ (id - 1)) % 2 == 1
+end
+
+-- Can your race take the quest? Asks Questie, which knows WoW Forever's own races; yes when it can't tell.
+local function raceOK(qid)
+    local flags = Q(qid, "requiredRaces")
+
+    if type(flags) ~= "number" or flags <= 0 then return true end
+
+    local player = mod("QuestiePlayer")
+
+    if not (player and player.HasRequiredRace) then return true end
+
+    local ok, v = pcall(player.HasRequiredRace, flags)
+
+    return not ok or v ~= false
+end
+
+-- Class names by token, and tokens by class id, for naming who a quest is for
+local CLASS_NAMES =
+{
+    WARRIOR = "Warrior", PALADIN = "Paladin", HUNTER = "Hunter", ROGUE = "Rogue", PRIEST = "Priest", DEATHKNIGHT = "Death Knight", SHAMAN = "Shaman",
+    MAGE = "Mage", WARLOCK = "Warlock", MONK = "Monk", DRUID = "Druid", DEMONHUNTER = "Demon Hunter", EVOKER = "Evoker"
+}
+
+local CLASS_BY_ID = {}
+
+for token, id in pairs(CLASS_IDS) do CLASS_BY_ID[id] = token end
+
+-- Race names by Questie's race bit (2^PlayableRaceBit, from QuestieDB.raceKeys), WoW Forever's Skyborne included
+local RACE_BITS =
+{
+    { 1, "Human" }, { 2, "Orc" }, { 4, "Dwarf" }, { 8, "Night Elf" }, { 16, "Undead" }, { 32, "Tauren" }, { 64, "Gnome" }, { 128, "Troll" }, { 256, "Goblin" },
+    { 512, "Blood Elf" }, { 1024, "Draenei" }, { 2097152, "Worgen" }, { 8388608, "Pandaren" }, { 16777216, "Pandaren" }, { 33554432, "Pandaren" },
+    { 4294967296, "High Order Skyborne" }, { 8589934592, "Windshaper Skyborne" }
+}
+
+-- "Warrior only", "Hunter or Druid only", "Paladin, Priest or Mage only"; nil for no names or more than three
+local function onlyText(names)
+    if #names == 0 or #names > 3 then return nil end
+    if #names == 1 then return names[1] .. " only" end
+
+    return table.concat(names, ", ", 1, #names - 1) .. " or " .. names[#names] .. " only"
+end
+
+-- Who a quest is for by class, as "Warrior only", or nil when it has no class limit
+local function classText(qid)
+    local flags = Q(qid, "requiredClasses")
+
+    if type(flags) ~= "number" or flags <= 0 then return nil end
+
+    local names = {}
+
+    for id, token in ipairs(CLASS_BY_ID) do if math.floor(flags / 2 ^ (id - 1)) % 2 == 1 then names[#names + 1] = CLASS_NAMES[token] end end
+
+    return onlyText(names)
+end
+
+-- Who a quest is for by race, as "Alliance only" or "Night Elf only", or nil when it has no race limit (or too many to name).
+-- Plain arithmetic, so the Skyborne bits past 32 work too.
+local function raceText(qid)
+    local flags = Q(qid, "requiredRaces")
+
+    if type(flags) ~= "number" or flags <= 0 then return nil end
+
+    local db = qdb(); local keys = db and db.raceKeys
+
+    if type(keys) == "table" and flags == keys.ALL_ALLIANCE then return "Alliance only" end
+    if type(keys) == "table" and flags == keys.ALL_HORDE then return "Horde only" end
+
+    local names, seen = {}, {}
+
+    for _, race in ipairs(RACE_BITS) do
+        if math.floor(flags / race[1]) % 2 == 1 and not seen[race[2]] then seen[race[2]] = true; names[#names + 1] = race[2] end
+    end
+
+    return onlyText(names)
+end
+
+-- The profession a quest needs, from Questie: "Blacksmithing only", or with needSkill "needs Blacksmithing 150". nil when Questie can't name it.
+local function professionText(qid, needSkill)
+    local skill = Q(qid, "requiredSkill")
+    local professions = mod("QuestieProfessions")
+
+    if type(skill) ~= "table" or not (professions and professions.GetProfessionName) then return nil end
+
+    local ok, profName = pcall(professions.GetProfessionName, professions, skill[1])
+
+    if not ok or type(profName) ~= "string" or profName == "" then return nil end
+    if needSkill then return "needs " .. profName .. ((type(skill[2]) == "number" and skill[2] > 0) and (" " .. skill[2]) or "") end
+
+    return profName .. " only"
+end
+
+-- Questie's reason without the "Unavailable:" prefix, in lower case, for looking up
+local function briefReason(text)
+    if type(text) ~= "string" then return nil end
+
+    local r = text:gsub("^[^:]*:%s*", "")
+
+    return r:lower()
+end
+
+-- Questie's brief reason, named more closely where the quest's data says more ("Warrior only", "Blacksmithing only"), or nil
+local function namedReason(qid, brief)
+    if brief == "class requirement" then return classText(qid) end
+    if brief == "race requirement" then return raceText(qid) end
+    if brief == "profession missing" then return professionText(qid, false) end
+    if brief == "profession skill" then return professionText(qid, true) end
+end
+
+-- Why you can never take this quest, whatever you do first (wrong class or race, a profession, another quest
+-- replaced it), or nil. A missing earlier quest counts when that one is out of reach too, so a class chain
+-- stays out even where only its first quest carries the class. memo keeps answers for one plan.
+local function outOfReach(qid, depth, memo)
+    if S.testMode or depth > 4 then return nil end
+    if memo[qid] ~= nil then return memo[qid] or nil end
+
+    memo[qid] = false
+
+    local why
+
+    if not classOK(qid, select(2, UnitClass("player"))) then why = classText(qid) or "wrong class"
+    elseif not raceOK(qid) then why = raceText(qid) or "wrong race"
+    elseif not S.IsFlaggedDone(qid) and not S.log[qid] and doable(qid) == false then
+        local text = whyNot(qid)
+        local brief = briefReason(text)
+
+        if brief and PLAIN[brief] and not PREREQ_REASONS[brief] then why = namedReason(qid, brief) or S.PlainReason(text)
+        else
+            -- every quest in the group is needed, so one out of reach is enough
+            local grp = Q(qid, "preQuestGroup")
+
+            if type(grp) == "table" then
+                for _, preQid in ipairs(grp) do if not why and preQid > 0 and not S.IsFlaggedDone(preQid) then why = outOfReach(preQid, depth + 1, memo) end end
+            end
+
+            -- any one of the single prerequisites will do, so all of them must be out of reach
+            local pre = Q(qid, "preQuestSingle")
+
+            if not why and type(pre) == "table" and #pre > 0 then
+                local first, all = nil, true
+
+                for _, preQid in ipairs(pre) do
+                    local preWhy = preQid > 0 and not S.IsFlaggedDone(preQid) and outOfReach(preQid, depth + 1, memo)
+
+                    if preWhy then first = first or preWhy else all = false end
+                end
+
+                if all then why = first end
+            end
+        end
+    end
+
+    memo[qid] = why or false
+
+    return why
+end
+
+-- Why you can never take this quest ("wrong class", "needs a profession"...), or nil. Pass the same memo for many quests.
+function S.QuestOutOfReach(qid, memo) return outOfReach(qid, 0, memo or {}) end
+
+-- The first earlier quest this one needs that you haven't done, or nil
+local function firstMissing(qid)
+    local pre = Q(qid, "preQuestSingle"); local grp = Q(qid, "preQuestGroup")
+
+    for _, set in ipairs({ type(pre) == "table" and pre or {}, type(grp) == "table" and grp or {} }) do
+        for _, preQid in ipairs(set) do if preQid > 0 and not S.IsFlaggedDone(preQid) then return preQid end end
+    end
+end
+
+-- Would Catch-up list this quest under "Not available to you"? The same steps S.CatchupPlan takes: not in your log, and
+-- either out of reach, or not above your level, not doable and not waiting on an earlier quest. memo as for S.QuestOutOfReach.
+function S.CatchupUnavailable(qid, memo, myLevel)
+    if S.log[qid] then return false end
+    if outOfReach(qid, 0, memo or {}) then return true end
+    if (Q(qid, "requiredLevel") or 0) > (myLevel or UnitLevel("player") or 0) then return false end
+
+    return not doable(qid) and firstMissing(qid) == nil
 end
 
 -- The catch-up plan for one zone: the partner's quests you haven't done, sorted into groups
@@ -354,6 +639,7 @@ function S.CatchupPlan(partner, zoneKey)
     local myLevel = UnitLevel("player") or 0
     local zoneKeyName = zone.name
     local items = {}
+    local reach = {}
 
     for _, qid in ipairs(zone.quests) do
         local item = { qid = qid, name = name(qid), level = Q(qid, "requiredLevel") or 0, qlevel = Q(qid, "questLevel") or 0 }
@@ -361,7 +647,11 @@ function S.CatchupPlan(partner, zoneKey)
         item.giver = spot(Q(qid, "startedBy")); item.turnin = spot(Q(qid, "finishedBy"))
         item.theirs = snap.completed[qid] and "done" or (snap.log[qid] and "log") or nil
 
+        -- a quest you can never take says so even when it's above your level
+        local never = not S.log[qid] and outOfReach(qid, 0, reach)
+
         if S.log[qid] then item.state = "inlog"; item.why = S.log[qid].complete and "ready to turn in" or "in your log"
+        elseif never then item.state = "other"; item.why = never
         elseif item.level > myLevel then item.state = "level"; item.why = "needs lvl " .. item.level
         else
             local ok = doable(qid)
@@ -369,12 +659,7 @@ function S.CatchupPlan(partner, zoneKey)
             if ok then item.state = "ready"
             else
                 local text, st = whyNot(qid)
-                local pre = Q(qid, "preQuestSingle"); local grp = Q(qid, "preQuestGroup")
-                local missing
-
-                for _, set in ipairs({ type(pre) == "table" and pre or {}, type(grp) == "table" and grp or {} }) do
-                    for _, preQid in ipairs(set) do if preQid > 0 and not S.IsFlaggedDone(preQid) and not missing then missing = preQid end end
-                end
+                local missing = firstMissing(qid)
 
                 if missing then
                     item.state = "locked"; item.after = name(missing); item.afterId = missing
@@ -808,8 +1093,10 @@ end
 ---------------------------------------------------------------------------
 -- Group hints: what a grouped partner could share with you, and you with them
 ---------------------------------------------------------------------------
--- Does a quest's requirements look met for a partner, going by their snapshot?
-local function theirDoable(qid, snap)
+-- Does a quest's requirements look met for a partner, going by their snapshot and class?
+local function theirDoable(qid, snap, classToken)
+    if not classOK(qid, classToken) then return false, classText(qid) or "wrong class" end
+
     local lvl = Q(qid, "requiredLevel")
 
     if lvl and snap.level and snap.level > 0 and snap.level < lvl then return false, "needs lvl " .. lvl end
@@ -847,6 +1134,9 @@ function S.ShareCandidates(partner)
     S.Refresh()
 
     local questie = S.HasQuestie()
+    local entry = S.FindPartner(partner)
+    local partnerClass = entry and entry.class
+    local reach = {}
 
     for qid, quest in pairs(snap.log or {}) do
         if not S.log[qid] and not S.IsFlaggedDone(qid) then
@@ -858,7 +1148,7 @@ function S.ShareCandidates(partner)
                 if d == false then
                     local text, st = whyNot(qid)
 
-                    ok = false; why = S.PlainReason(text)
+                    ok = false; why = outOfReach(qid, 0, reach) or S.PlainReason(text)
 
                     local lvl = Q(qid, "requiredLevel"); if lvl and (UnitLevel("player") or 0) < lvl then why = "needs lvl " .. lvl end
                 end
@@ -875,7 +1165,7 @@ function S.ShareCandidates(partner)
             if can ~= false then
                 local ok, why = true, nil
 
-                if questie then ok, why = theirDoable(qid, snap) end
+                if questie then ok, why = theirDoable(qid, snap, partnerClass) end
 
                 out.mine[#out.mine + 1] = { qid = qid, name = quest.title or name(qid), ok = ok, why = why }
             end
