@@ -2837,12 +2837,17 @@ local function UpdateCatchup(page)
             r.text:SetText("   " .. row.n .. ".  " .. color .. item.name .. "|r")
             r.text:SetWidth(0); r.text:SetWidth(math.min(r.text:GetStringWidth() or 200, 215))
 
-            local meta, lvl = "", (item.level and item.level > 0) and tostring(item.level) or ""
+            -- the quest's own level in the game's difficulty colour, like the quest log (the level needed to take it is in the tooltip);
+            -- a quest that scales with you shows the level it needs, plain
+            local qcolor = S.QuestLevelColor and S.QuestLevelColor(item.qlevel)
+            local meta, lvl = "", qcolor and (qcolor .. item.qlevel .. "|r") or ((item.level and item.level > 0) and tostring(item.level) or "")
 
             if item.state == "ready" then meta = item.giver and item.giver.name or ""
             elseif item.state == "inlog" then meta = "|cff8ab8ff" .. (item.why or "in your log") .. "|r"
             elseif item.state == "locked" then meta = item.why or ("Prerequisite: " .. (item.after or "?"))
-            elseif item.state == "level" then meta = (item.giver and item.giver.name or ""); lvl = "|cffff9b92" .. item.level .. (S.ColorBlind() and "!" or "") .. "|r"
+            elseif item.state == "level" then
+                meta = (item.giver and item.giver.name or "")
+                lvl = (qcolor and (qcolor .. item.qlevel) or ("|cffff9b92" .. item.level)) .. (S.ColorBlind() and "!" or "") .. "|r"
             else meta = "|cff8a93a8" .. (item.why or "") .. "|r" end
             r.meta:SetText(meta); r.lvl:SetText(lvl)
             r.hl:SetAlpha(1)

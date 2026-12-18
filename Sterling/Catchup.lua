@@ -248,6 +248,32 @@ local function isGrey(qid, myLevel, range)
     return type(level) == "number" and level > 0 and myLevel - level > range
 end
 
+-- A quest level in the game's difficulty colour, as "|cffrrggbb": red, orange, yellow, green or grey, like the quest log.
+-- The game's GetQuestDifficultyColor when it has one, else the same steps with its grey range. nil for no level (scales).
+function S.QuestLevelColor(level)
+    if type(level) ~= "number" or level <= 0 then return nil end
+
+    local color
+
+    if type(GetQuestDifficultyColor) == "function" then
+        local ok, c = pcall(GetQuestDifficultyColor, level)
+
+        if ok and type(c) == "table" and type(c.r) == "number" then color = c end
+    end
+
+    if not color then
+        local diff, range = level - (UnitLevel("player") or 0), greyRange()
+
+        if diff >= 5 then color = { r = 1, g = .1, b = .1 }
+        elseif diff >= 3 then color = { r = 1, g = .5, b = .25 }
+        elseif diff >= -2 then color = { r = 1, g = .82, b = 0 }
+        elseif not range or -diff <= range then color = { r = .25, g = .75, b = .25 }
+        else color = { r = .5, g = .5, b = .5 } end
+    end
+
+    return ("|cff%02x%02x%02x"):format(math.floor(color.r * 255 + .5), math.floor(color.g * 255 + .5), math.floor(color.b * 255 + .5))
+end
+
 -- Marks the listed quests this one needs first, all the way up its chain. Every quest of preQuestGroup is needed;
 -- any one of preQuestSingle will do, so none of those once you've done one.
 local function markNeeded(qid, listed, needed, depth)
