@@ -368,6 +368,82 @@ local function raceOK(qid)
     return not ok or v ~= false
 end
 
+-- Class names by token, and tokens by class id, for naming who a quest is for
+local CLASS_NAMES =
+{
+    WARRIOR = "Warrior", PALADIN = "Paladin", HUNTER = "Hunter", ROGUE = "Rogue", PRIEST = "Priest", DEATHKNIGHT = "Death Knight", SHAMAN = "Shaman",
+    MAGE = "Mage", WARLOCK = "Warlock", MONK = "Monk", DRUID = "Druid", DEMONHUNTER = "Demon Hunter", EVOKER = "Evoker"
+}
+
+local CLASS_BY_ID = {}
+
+for token, id in pairs(CLASS_IDS) do CLASS_BY_ID[id] = token end
+
+-- Race names by Questie's race bit (2^PlayableRaceBit, from QuestieDB.raceKeys), WoW Forever's Skyborne included
+local RACE_BITS =
+{
+    { 1, "Human" }, { 2, "Orc" }, { 4, "Dwarf" }, { 8, "Night Elf" }, { 16, "Undead" }, { 32, "Tauren" }, { 64, "Gnome" }, { 128, "Troll" }, { 256, "Goblin" },
+    { 512, "Blood Elf" }, { 1024, "Draenei" }, { 2097152, "Worgen" }, { 8388608, "Pandaren" }, { 16777216, "Pandaren" }, { 33554432, "Pandaren" },
+    { 4294967296, "High Order Skyborne" }, { 8589934592, "Windshaper Skyborne" }
+}
+
+-- "Warrior only", "Hunter or Druid only", "Paladin, Priest or Mage only"; nil for no names or more than three
+local function onlyText(names)
+    if #names == 0 or #names > 3 then return nil end
+    if #names == 1 then return names[1] .. " only" end
+
+    return table.concat(names, ", ", 1, #names - 1) .. " or " .. names[#names] .. " only"
+end
+
+-- Who a quest is for by class, as "Warrior only", or nil when it has no class limit
+local function classText(qid)
+    local flags = Q(qid, "requiredClasses")
+
+    if type(flags) ~= "number" or flags <= 0 then return nil end
+
+    local names = {}
+
+    for id, token in ipairs(CLASS_BY_ID) do if math.floor(flags / 2 ^ (id - 1)) % 2 == 1 then names[#names + 1] = CLASS_NAMES[token] end end
+
+    return onlyText(names)
+end
+
+-- Who a quest is for by race, as "Alliance only" or "Night Elf only", or nil when it has no race limit (or too many to name).
+-- Plain arithmetic, so the Skyborne bits past 32 work too.
+local function raceText(qid)
+    local flags = Q(qid, "requiredRaces")
+
+    if type(flags) ~= "number" or flags <= 0 then return nil end
+
+    local db = qdb(); local keys = db and db.raceKeys
+
+    if type(keys) == "table" and flags == keys.ALL_ALLIANCE then return "Alliance only" end
+    if type(keys) == "table" and flags == keys.ALL_HORDE then return "Horde only" end
+
+    local names, seen = {}, {}
+
+    for _, race in ipairs(RACE_BITS) do
+        if math.floor(flags / race[1]) % 2 == 1 and not seen[race[2]] then seen[race[2]] = true; names[#names + 1] = race[2] end
+    end
+
+    return onlyText(names)
+end
+
+-- The profession a quest needs, from Questie: "Blacksmithing only", or with needSkill "needs Blacksmithing 150". nil when Questie can't name it.
+local function professionText(qid, needSkill)
+    local skill = Q(qid, "requiredSkill")
+    local professions = mod("QuestieProfessions")
+
+    if type(skill) ~= "table" or not (professions and professions.GetProfessionName) then return nil end
+
+    local ok, profName = pcall(professions.GetProfessionName, professions, skill[1])
+
+    if not ok or type(profName) ~= "string" or profName == "" then return nil end
+    if needSkill then return "needs " .. profName .. ((type(skill[2]) == "number" and skill[2] > 0) and (" " .. skill[2]) or "") end
+
+    return profName .. " only"
+end
+
 -- Questie's reason without the "Unavailable:" prefix, in lower case, for looking up
 local function briefReason(text)
     if type(text) ~= "string" then return nil end
@@ -375,6 +451,14 @@ local function briefReason(text)
     local r = text:gsub("^[^:]*:%s*", "")
 
     return r:lower()
+end
+
+-- Questie's brief reason, named more closely where the quest's data says more ("Warrior only", "Blacksmithing only"), or nil
+local function namedReason(qid, brief)
+    if brief == "class requirement" then return classText(qid) end
+    if brief == "race requirement" then return raceText(qid) end
+    if brief == "profession missing" then return professionText(qid, false) end
+    if brief == "profession skill" then return professionText(qid, true) end
 end
 
 -- Why you can never take this quest, whatever you do first (wrong class or race, a profession, another quest
@@ -388,13 +472,13 @@ local function outOfReach(qid, depth, memo)
 
     local why
 
-    if not classOK(qid, select(2, UnitClass("player"))) then why = "wrong class"
-    elseif not raceOK(qid) then why = "wrong race"
+    if not classOK(qid, select(2, UnitClass("player"))) then why = classText(qid) or "wrong class"
+    elseif not raceOK(qid) then why = raceText(qid) or "wrong race"
     elseif not S.IsFlaggedDone(qid) and not S.log[qid] and doable(qid) == false then
         local text = whyNot(qid)
         local brief = briefReason(text)
 
-        if brief and PLAIN[brief] and not PREREQ_REASONS[brief] then why = S.PlainReason(text)
+        if brief and PLAIN[brief] and not PREREQ_REASONS[brief] then why = namedReason(qid, brief) or S.PlainReason(text)
         else
             -- every quest in the group is needed, so one out of reach is enough
             local grp = Q(qid, "preQuestGroup")
@@ -904,7 +988,7 @@ end
 ---------------------------------------------------------------------------
 -- Does a quest's requirements look met for a partner, going by their snapshot and class?
 local function theirDoable(qid, snap, classToken)
-    if not classOK(qid, classToken) then return false, "wrong class" end
+    if not classOK(qid, classToken) then return false, classText(qid) or "wrong class" end
 
     local lvl = Q(qid, "requiredLevel")
 

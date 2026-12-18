@@ -44,15 +44,15 @@ local plan = S.CatchupPlan("Brannoc Ashvale", 500)
 for _, item in ipairs(plan.ordered) do out[item.qid] = { state = item.state, why = item.why } end
 return out''').items()}
 p = plan()
-check("a quest for another class: not available, 'wrong class'", p.get(10) == ("other", "wrong class"), p.get(10))
-check("its follow-up (class flag, Questie blames the pre-quest): 'wrong class'", p.get(11) == ("other", "wrong class"), p.get(11))
-check("a chain part with no class flag after it: 'wrong class'", p.get(12) == ("other", "wrong class"), p.get(12))
+check("a quest for another class: not available, 'Warrior only'", p.get(10) == ("other", "Warrior only"), p.get(10))
+check("its follow-up (class flag, Questie blames the pre-quest): 'Warrior only'", p.get(11) == ("other", "Warrior only"), p.get(11))
+check("a chain part with no class flag after it: 'Warrior only'", p.get(12) == ("other", "Warrior only"), p.get(12))
 check("a quest after the stub's class-only quest 7: not available", p.get(13) == ("other", "wrong class"), p.get(13))
 check("your own class's quest after a normal quest stays locked", p.get(15, ("",))[0] == "locked", p.get(15))
 check("any-of prerequisites: one you can take keeps it locked", p.get(16, ("",))[0] == "locked", p.get(16))
 check("a profession quest behind a prerequisite: 'needs a profession'", p.get(17) == ("other", "needs a profession"), p.get(17))
 check("a normal locked quest (3) stays locked", p.get(3, ("",))[0] == "locked", p.get(3))
-check("Questie names the race (no QuestiePlayer): 'wrong race'", p.get(18) == ("other", "wrong race"), p.get(18))
+check("Questie names the race (no QuestiePlayer): 'Night Elf only'", p.get(18) == ("other", "Night Elf only"), p.get(18))
 
 # the path: never a step for a quest you can't take
 do('S.CatchupStart("Brannoc Ashvale", 500, true)')
@@ -81,13 +81,13 @@ S.snaps["Brannoc Ashvale"].completed[19] = true
 S.snaps["Brannoc Ashvale"].seq = 4
 ''')
 p = plan()
-check("race from QuestiePlayer, even when Questie blames the pre-quest", p.get(18) == ("other", "wrong race"), p.get(18))
+check("race from QuestiePlayer, even when Questie blames the pre-quest", p.get(18) == ("other", "Night Elf only"), p.get(18))
 check("a race you are stays locked", p.get(19, ("",))[0] == "locked", p.get(19))
 
 # group sharing hints: don't offer a partner another class's quest
 do('S.CanShare = function() return true end')
 mine = {int(v.qid): (bool(v.ok), str(v.why or "")) for v in do('return S.ShareCandidates("Brannoc Ashvale").mine').values()}
-check("share hint: your hunter quest isn't offered to a warrior", mine.get(14) == (False, "wrong class"), mine)
+check("share hint: your hunter quest isn't offered to a warrior", mine.get(14) == (False, "Hunter or Druid only"), mine)
 check("share hint: a normal quest still is", mine.get(2, (False,))[0] is True, mine)
 do('SterlingQuestDB.partners[1].class = "DRUID"')
 mine = {int(v.qid): (bool(v.ok), str(v.why or "")) for v in do('return S.ShareCandidates("Brannoc Ashvale").mine').values()}
@@ -100,6 +100,6 @@ check("share hint: class unknown (older Sterling) is not held against them", min
 do('S.UI_Toggle(true); S.UI_Tab("catchup"); local p = S.UI_Page("catchup"); p.zone = 500; S.UI_Update()')
 shown = [str(t) for t in do('local out = {}; local p = S.UI_Page("catchup"); for i = 1, 40 do local r = p.PlanRow(i); if r:IsShown() then out[#out + 1] = (r.text:GetText() or "") .. " | " .. (r.meta:GetText() or "") end end return out').values()]
 check("the tab lists 'Not available to you'", any("Not available to you" in s for s in shown), shown)
-check("Warrior Calling shows 'wrong class'", any("Warrior Calling" in s and "wrong class" in s for s in shown), shown)
+check("Warrior Calling shows 'Warrior only'", any("Warrior Calling" in s and "Warrior only" in s for s in shown), shown)
 check("no errors", P.errors() == 0, P.errors())
 print("ALL OK" if ok else "SOME FAILED")
