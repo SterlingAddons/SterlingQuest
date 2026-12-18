@@ -509,6 +509,9 @@ local function outOfReach(qid, depth, memo)
     return why
 end
 
+-- Why you can never take this quest ("wrong class", "needs a profession"...), or nil. Pass the same memo for many quests.
+function S.QuestOutOfReach(qid, memo) return outOfReach(qid, 0, memo or {}) end
+
 -- The catch-up plan for one zone: the partner's quests you haven't done, sorted into groups
 function S.CatchupPlan(partner, zoneKey)
     local zones = S.CatchupZones(partner)

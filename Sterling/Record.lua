@@ -1222,6 +1222,7 @@ function S.SessionToLegs(sess)
 
     local myLevel = UnitLevel("player") or 0
     local abandoned = {}
+    local reach = {}
 
     for _, event in ipairs(sess.events) do if event.k == "X" then abandoned[event.q] = true end end
 
@@ -1276,13 +1277,14 @@ function S.SessionToLegs(sess)
 
             if event.map then lastMap = event.map end
 
-            -- Skip quest steps you've already done.
+            -- Skip quest steps you've already done, and quests you can never take (another class or race, a profession...)
             local skip = false
 
             if step.qid then
                 if step.kind == "turnin" and S.IsFlaggedDone(step.qid) then skip = true end
                 if step.kind == "pickup" and (S.log[step.qid] or S.IsFlaggedDone(step.qid)) then skip = true end
                 if step.kind == "objective" and S.IsFlaggedDone(step.qid) then skip = true end
+                if not skip and not S.log[step.qid] and S.QuestOutOfReach and S.QuestOutOfReach(step.qid, reach) then skip = true end
             end
 
             if not skip then leg.steps[#leg.steps + 1] = step end
