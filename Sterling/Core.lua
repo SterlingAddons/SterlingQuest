@@ -4912,7 +4912,7 @@ SlashCmdList.STERLINGQUEST = function(input)
     elseif cmd == "scale" then
         local v = tonumber(rest)
 
-        if v and v >= 0.5 and v <= 2 then SterlingQuestDB.opts.scale = v; S.UI_ApplyOptions(); msg("Scale " .. v) else msg("Usage: /st scale 0.5 to 2") end
+        if v and v >= 0.5 and v <= 2 then S.UI_SetScale(v); msg("Scale " .. v) else msg("Usage: /st scale 0.5 to 2") end
     elseif cmd == "lock" then SterlingQuestDB.opts.lock = not SterlingQuestDB.opts.lock; S.UI_ApplyOptions(); msg("Window " .. (SterlingQuestDB.opts.lock and "locked" or "unlocked"))
     elseif cmd == "options" or cmd == "opt" then S.UI_Options()
     elseif cmd == "help" or cmd == "?" then if S.UI_Help then S.UI_Help() end
