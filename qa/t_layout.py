@@ -68,6 +68,8 @@ do('SterlingQuestCompare:Hide(); S.UI_PartnerInfo("Brannoc Ashvale")'); audit("S
 do('SterlingQuestPartnerInfo:Hide(); S.UI_Profile()'); audit("SterlingQuestProfile", "profile")
 do('SterlingQuestProfile:Hide(); S.UI_AddPartner()'); audit("SterlingQuestAddPartner", "add partner (empty)")
 do('S.found = { Zal = { ver = "0.2.30", class = "MAGE", level = 40, src = "party" }, Verylongnameperson = { ver = "6.29", class = "WARRIOR", level = 12, src = "guild" }, Bob = { ver = "0.2.30", class = "PRIEST", level = 60, src = "friend" } }; SterlingQuestAddPartner.refresh()'); audit("SterlingQuestAddPartner", "add partner (found)")
+do('S.Invites().Zal = { code = "123456", at = time() - 90 }; S.Invites().Bob = { code = "123456", at = time() }; SterlingQuestAddPartner.refresh()'); audit("SterlingQuestAddPartner", "add partner (Resend and Sent)")
+do('SterlingQuestDB.invites = nil')
 do('SterlingQuestAddPartner:Hide(); S.UI_Everyone()'); audit("SterlingQuestEveryone", "everyone")
 do('SterlingQuestEveryone:Hide(); S.UI_Offline("Brannoc Ashvale")'); audit("SterlingQuestOffline", "offline (signed)")
 do('for _, f in ipairs(FRAMES) do if f._text == "Make string" then f:Click() end end'); audit("SterlingQuestOffline", "offline (made)")

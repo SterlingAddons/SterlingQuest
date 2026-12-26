@@ -507,6 +507,8 @@ local HELP =
     {
         { h = "A sync didn't finish" },
         { p = "Press Refresh on the Sync tab, then sync again. If it keeps failing, check the partner's row: a red Can't sync notice means one of you needs to update." },
+        { h = "A friend got a new PC" },
+        { p = "Their partner list starts empty there. When you're both online, your Sterling sends them an invite by itself; they click Accept." },
         { h = "It says Can't tell" },
         { p = "The game only tells addons who is online for friends, guildmates and group members. Add them as a friend." },
         { h = "Catch-up is empty" },

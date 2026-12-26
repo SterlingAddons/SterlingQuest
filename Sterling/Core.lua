@@ -900,6 +900,9 @@ function S.RemovePartner(name)
         if SterlingQuestDB.offline then SterlingQuestDB.offline[partner.name] = nil end
     end
 
+    -- an open invite goes too, or their answer to it would put them back
+    local key = S.FindInvite(name); if key then S.Invites()[key] = nil end
+
     if SterlingQuestDB.compareWith and sameName(SterlingQuestDB.compareWith, name) then SterlingQuestDB.compareWith = nil end
 
     S.SelectPartner(nil)
@@ -1508,6 +1511,7 @@ local function finish(name, text, failed)
     elseif text:find("up to date") then short = who .. " already up to date"
     elseif text:find("didn't finish") then short = kind .. " with " .. who .. " didn't finish"
     elseif text:find("switched off") then short = who .. " has sync off"
+    elseif text:find("hasn't added you") then short = who .. " hasn't added you yet"
     elseif text:find("offline") or text:find("online") then short = who .. " went offline"
     else short = (text:gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", "")):sub(1, 40) end
     S.SyncEvent(short)
@@ -1527,7 +1531,12 @@ function S.SyncHeard(name, what, detail)
     local who = S.PartnerLabel(name)
 
     if what == "off" then finish(name, who .. " has sync with you switched off on their side, so nothing came back.", true) return end
-    if what == "notp" then finish(name, who .. " hasn't added you yet. Ask them to type your name in the Sync tab's + Add box, then sync again.", true) return end
+    if what == "notp" then
+        finish(name, who .. " hasn't added you yet. " .. (S.FindInvite(name) and "They have an invite from you: once they accept it, you two sync." or "Ask them to type your name in the Sync tab's + Add box, then sync again."), true)
+
+        return
+    end
+
     if what == "confirmed" then pending.confirmed = true
     else pending.got = detail or "already up to date"; if what == "current" then pending.got = "already up to date" end end
     if pending.mode == "full" then
@@ -1718,6 +1727,7 @@ function S.SyncWith(who, mode, auto)
             local pending = S.pending[name]
 
             if not (pending and pending.token == token) then return end
+            if S.NotLinked(name) then S.SyncHeard(name, "notp") return end   -- they told us why earlier (they only say it once a minute)
 
             local missing = {}
 
@@ -3043,7 +3053,26 @@ function S.Invites()
     return t
 end
 
-function S.PendingInvite(name) local v = S.Invites()[name]; return v ~= nil end
+-- The open invite to someone, however their name was typed: the name it's kept under and the invite
+function S.FindInvite(name)
+    for n, invite in pairs(S.Invites()) do if sameName(n, name) then return n, invite end end
+end
+
+function S.PendingInvite(name) return S.FindInvite(name) ~= nil end
+
+S.INVITE_AGAIN = 60   -- seconds before the Add window offers to send an invite again
+
+-- Seconds since the open invite to someone was sent, nil without one
+function S.InviteAge(name)
+    local _, invite = S.FindInvite(name)
+
+    return invite and (time() - invite.at) or nil
+end
+
+-- Partners whose Sterling said we're not on their list (a new PC, or they removed us), until we hear otherwise
+local notLinked = {}
+
+function S.NotLinked(name) local partner = S.FindPartner(name); return partner ~= nil and notLinked[partner.name] == true end
 
 local hiSent, declined, rate, muted, greeted, loginNoted = {}, {}, {}, {}, {}, {}
 local loginAt = 0
@@ -3232,20 +3261,55 @@ function S.PartnerLoginNote(name)
     msg((S.PartnerLabel and S.PartnerLabel(name) or name) .. " is online" .. (v and (" (Sterling v" .. v .. ")") or "") .. ".")
 end
 
--- Invites someone to sync: they get a prompt to accept
-function S.Invite(name)
+local invitedNow = {}   -- who got an invite this session
+
+-- Invites someone to sync: they get a prompt to accept. "auto": sent by Sterling itself (S.InviteBack)
+function S.Invite(name, auto)
     name = shortName(name); if not name or name == "" or S.IsMe(name) then return end
 
     if S.IsBlocked(name) then SterlingQuestDB.blocked[name] = nil end   -- inviting someone undoes a block
 
-    local code = tostring(math.random(100000, 999999))
+    -- sent again: the same code, so a prompt that's already on their screen still counts
+    local key, open = S.FindInvite(name)
+    local code = open and open.code or tostring(math.random(100000, 999999))
+    local partner = S.FindPartner(name)
+
+    if key then S.Invites()[key] = nil end
+    if partner and not auto then partner.saidNo = nil end
 
     S.Invites()[name] = { code = code, at = time() }
+    invitedNow[name] = true
 
     send("INV\t" .. code, { chan = "WHISPER", target = name })
-    msg("Invite sent to " .. name .. ". They get a prompt to accept.")
+
+    if auto then msg(S.PartnerLabel(name) .. "'s Sterling doesn't have you on its Sync list, so it's been sent an invite. They get a prompt to accept.")
+    else msg("Invite sent to " .. name .. ". They get a prompt to accept (none if you're already on their list).") end
 
     if S.UI_Update then S.UI_Update() end
+end
+
+-- A partner's Sterling doesn't know us (a new PC starts with an empty list): invite them, once a session.
+-- Not when an invite went out in the last 10 minutes, nor after they said "Not now" to one.
+function S.InviteBack(partner)
+    local age = S.InviteAge(partner.name)
+
+    if partner.on == false or partner.saidNo or invitedNow[partner.name] or (age and age < 600) then return end
+
+    S.Invite(partner.name, true)
+end
+
+-- Both of you want to sync: adds them, closes the invite and starts a full sync. Nil when the list is full.
+local function link(name, note)
+    local key = S.FindInvite(name); if key then S.Invites()[key] = nil end
+    local partner = S.AddPartner(name, true); if not partner then return nil end
+
+    partner.saidNo = nil; notLinked[partner.name] = nil
+
+    msg(note)
+    S.SendKey(name, true)   -- again, even if it went out this session: a copy that didn't know us dropped it
+    C_Timer.After(1.5, function() S.SyncWith(name, "full") end)
+
+    return partner
 end
 
 -- Accepting an invite: adds them and tells them yes
@@ -3253,8 +3317,7 @@ function S.AcceptInvite(name, code)
     if not S.AddPartner(name, true) then S.DeclineInvite(name, code) return end
 
     send("INVOK\t" .. code, { chan = "WHISPER", target = name })
-    msg("Added " .. name .. ". Syncing now.")
-    C_Timer.After(1.5, function() S.SyncWith(name, "full") end)
+    link(name, "Added " .. name .. ". Syncing now.")
 
     if S.UI_Update then S.UI_Update() end
 end
@@ -3264,6 +3327,20 @@ function S.DeclineInvite(name, code)
     declined[name] = true
 
     send("INVNO\t" .. code, { chan = "WHISPER", target = name })
+end
+
+local acceptedAt = {}   -- name -> time() we last said an invite was accepted for you
+
+-- An invite from someone already on your list (their copy lost you): yes, without asking you again
+local function acceptForYou(short, code)
+    send("INVOK\t" .. code, { chan = "WHISPER", target = short })
+
+    if acceptedAt[short] and time() - acceptedAt[short] < 60 then return end
+
+    acceptedAt[short] = time()
+
+    S.SendKey(short, true)   -- their copy may be a new one, without our half of the key
+    msg(S.PartnerLabel(short) .. " invited you to sync. They're already on your Sync list, so it's accepted for you.")
 end
 
 -- Handles HELLO / HI / INV / INVOK / INVNO. Returns true when the message was one of these.
@@ -3297,7 +3374,8 @@ function S.OnDiscovery(short, text, chan)
     if kind == "INV" then
         local code = rest:match("^(%d+)$"); if not code then return true end
 
-        if S.FindPartner(short) then send("INVOK\t" .. code, { chan = "WHISPER", target = short }) return true end
+        if S.FindPartner(short) then acceptForYou(short, code) return true end
+        if S.FindInvite(short) then S.AcceptInvite(short, code) return true end   -- you invited each other: that's a yes from both
         if declined[short] then return true end
         if S.UI_InvitePrompt then S.UI_InvitePrompt(short, code) end
 
@@ -3306,18 +3384,16 @@ function S.OnDiscovery(short, text, chan)
 
     if kind == "INVOK" or kind == "INVNO" then
         local code = rest:match("^(%d+)$")
-        local inv = S.Invites()[short]
+        local key, inv = S.FindInvite(short)
 
         if not (code and inv and inv.code == code) then dbg("sync", "ignored an invite answer from " .. short .. " (no matching invite)") return true end
 
-        S.Invites()[short] = nil
+        S.Invites()[key] = nil
 
-        if kind == "INVOK" then
-            if S.AddPartner(short, true) then
-                msg(short .. " accepted. Syncing now.")
-                C_Timer.After(1.5, function() S.SyncWith(short, "full") end)
-            end
+        if kind == "INVOK" then link(short, short .. " accepted. Syncing now.")
         else
+            local partner = S.FindPartner(short); if partner then partner.saidNo = true end   -- no more invites by themselves
+
             msg(short .. " said not now.")
         end
 
@@ -3454,12 +3530,20 @@ local function onAddonMessage(prefix, text, chan, sender)
     -- finding Sterling users and invites: handled for anyone, they never touch quest data
     if S.OnDiscovery(short, text, chan) then return end
 
-    -- The other side says we're not on their list: stop waiting and say what to do.
+    -- The other side says we're not on their list: invite them, stop waiting and say so.
     if text == "NOTP" then
-        if S.FindPartner(short) and S.SyncHeard then S.SyncHeard(short, "notp") end
+        local partner = S.FindPartner(short)
+
+        if partner then notLinked[partner.name] = true; S.InviteBack(partner); S.SyncHeard(short, "notp") end
 
         return
     end
+
+    local asks = text:find("^REQ") or text:find("^SINCE") or text:find("^SNAP") or text:find("^DELT")
+
+    -- We invited them and their Sterling whispers us its sync: we're on their list already, so both sides
+    -- want this. Their answer to the invite may never come (one lost message used to leave it open for a day).
+    if not listed and asks and chan == "WHISPER" and S.FindInvite(short) then listed = link(short, short .. " already has you on their Sync list. Syncing now.") end
 
     -- Only people on your Sync list, plus (with group sync on) people in your group right now.
     -- A whisper from anyone else is never taken, whatever the setting.
@@ -3467,8 +3551,6 @@ local function onAddonMessage(prefix, text, chan, sender)
         -- not on your Sync list: nothing is taken from them, but say once that they're trying,
         -- and tell their copy (at most once a minute) so it stops sending and explains
         S.knocked = S.knocked or {}
-
-        local asks = text:find("^REQ") or text:find("^SINCE") or text:find("^SNAP") or text:find("^DELT")
 
         if asks and not S.knocked[short] then
             S.knocked[short] = true
@@ -3493,6 +3575,9 @@ local function onAddonMessage(prefix, text, chan, sender)
     if S.pendingGID and S.pendingGID[short] and S.TakeGID then S.TakeGID(short, S.pendingGID[short]) end
 
     heard[short] = GetTime()
+
+    do local partner = S.FindPartner(short); if partner then notLinked[partner.name] = nil end end   -- they only talk to people on their list
+
     S.sync.trace = S.sync.trace or {}
 
     table.insert(S.sync.trace, 1, date("%H:%M:%S") .. " in  " .. short .. ": " .. hideCode(text):sub(1, 48):gsub("\t", " "))

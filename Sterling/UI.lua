@@ -3073,7 +3073,7 @@ function S.UI_AddPartner()
 
         frame.hint = frame:CreateFontString(nil, "OVERLAY", S.FONT_SMALL); frame.hint:SetPoint("TOPLEFT", 14, -66); frame.hint:SetPoint("RIGHT", -14, 0); frame.hint:SetJustifyH("LEFT"); frame.hint:SetTextColor(.6, .64, .74)
 
-        frame.hint:SetText("Adds them on your side and sends an invite. They need to accept (or add you back on an older version).")
+        frame.hint:SetText("Adds them on your side and sends an invite. They need to accept, unless you're already on their list.")
 
         frame.head = frame:CreateFontString(nil, "OVERLAY", "GameFontNormal"); frame.head:SetPoint("TOPLEFT", 14, -96); frame.head:SetText("Found with Sterling"); frame.head:SetTextColor(S.LabelColor())
         frame.look = Button(frame, "Look now", 70); frame.look:SetPoint("TOPRIGHT", -14, -92); frame.look:SetScript("OnClick", function() S.DiscoverNow(); C_Timer.After(4, function() if frame:IsShown() then frame.refresh() end end) end)
@@ -3111,8 +3111,9 @@ function S.UI_AddPartner()
 
             frame.go:SetEnabled(not full)
             frame.hint:SetText(full and ("|cffff9b92" .. S.Mark("bad") .. "Your Sync list is full (" .. S.MAX_PARTNERS .. " partners).|r Remove someone on the Sync tab to add another.")
-                or "Adds them on your side and sends an invite. They need to accept (or add you back on an older version).")
+                or "Adds them on your side and sends an invite. They need to accept, unless you're already on their list.")
             local lines, lastSrc = {}, nil
+            local again   -- seconds until the first "Sent" can be sent again
 
             for _, item in ipairs(list) do
                 if item.src ~= lastSrc then lines[#lines + 1] = { head = SRC_LABEL[item.src] or "Found" }; lastSrc = item.src end
@@ -3147,17 +3148,25 @@ function S.UI_AddPartner()
 
                         row.meta:SetText((item.level and ("lvl " .. item.level .. " · ") or "") .. verTxt)
 
-                        if item.partner then
-                            row.inv:SetText("Added"); row.inv:Disable(); row.x:Hide()
-                        elseif S.PendingInvite and S.PendingInvite(item.name) then
+                        local age = S.InviteAge(item.name)
+
+                        if item.partner then row.x:Hide() end
+                        if item.partner and not S.NotLinked(item.name) then
+                            row.inv:SetText("Added"); row.inv:Disable()
+                        elseif age and age < S.INVITE_AGAIN then
                             row.inv:SetText("Sent"); row.inv:Disable()
+
+                            again = math.min(again or S.INVITE_AGAIN, S.INVITE_AGAIN - age)
                         else
-                            row.inv:SetText("Invite"); row.inv:SetEnabled(not full)
+                            -- an invite can get lost (they were on a loading screen): it can go again after a minute
+                            row.inv:SetText(age and "Resend" or "Invite"); row.inv:SetEnabled(item.partner or not full)
                             row.inv:SetScript("OnClick", function() S.Invite(item.name); frame.refresh() end)
                         end
                     end
                 end
             end
+
+            if again then C_Timer.After(again + 1, function() if frame:IsShown() then frame.refresh() end end) end
 
             frame.more:SetText(#lines > #frame.rows and ("+" .. (#lines - #frame.rows) .. " more not shown") or "")
         end
@@ -3174,6 +3183,7 @@ local function showInvite()
     local item = table.remove(invQueue, 1)
 
     if not item then return end
+    if S.FindPartner(item.from) then return showInvite() end   -- linked while it waited
     if not invWin then
         invWin = Window("SterlingQuestInvite", 300, 104, "Sync invite")
 
@@ -3186,6 +3196,8 @@ local function showInvite()
         invWin:HookScript("OnHide", function() C_Timer.After(0.3, showInvite) end)
     end
 
+    invWin.item = item
+
     invWin.text:SetText("|cffffd100" .. item.from .. "|r wants to sync quest logs with you.\nAccept adds each of you to the other's Sync list.")
     invWin.yes:SetScript("OnClick", function() invWin.answered = true; invWin:Hide(); S.AcceptInvite(item.from, item.code) end)
     invWin.no:SetScript("OnClick", function() invWin.answered = true; invWin:Hide(); S.DeclineInvite(item.from, item.code) end)
@@ -3196,6 +3208,9 @@ end
 -- Someone invited you to sync
 function S.UI_InvitePrompt(from, code)
     for _, item in ipairs(invQueue) do if item.from == from then item.code = code return end end
+
+    -- sent again while the prompt is up: one prompt is enough
+    if invWin and invWin:IsShown() and invWin.item and invWin.item.from == from then invWin.item.code = code return end
 
     invQueue[#invQueue + 1] = { from = from, code = code }
 
